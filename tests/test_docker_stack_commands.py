@@ -754,9 +754,12 @@ def agent_fixture_dir() -> Iterator[Path]:
     path.mkdir()
     build_sh = path / "build.sh"
     build_sh.write_text("#!/usr/bin/env bash\nexit 0\n")
+    compose = path / "docker-compose.yml"
+    compose.write_text("services:\n  agent:\n    image: example.invalid/agent-fixture:local\n")
     try:
         yield path
     finally:
+        compose.unlink()
         build_sh.unlink()
         path.rmdir()
 

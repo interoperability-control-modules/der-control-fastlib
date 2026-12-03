@@ -415,3 +415,79 @@ def test_stack_down_still_ignores_a_failing_server_down(docker_stub: Path, monke
     result = _run_make("stack-down")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Warning: server down failed (ignored)" in result.stderr, result.stderr
+
+
+# --- stack-up C=all refuses an agent whose declared secret file is absent. ---
+
+SECRET_AGENT = "secret-agent"
+SECRET_NAME = "marker_key"
+_SECRET_COMPOSE = f"""services:
+  agent:
+    image: example.invalid/{SECRET_AGENT}:local
+    secrets:
+      - {SECRET_NAME}
+secrets:
+  {SECRET_NAME}:
+    file: ./secrets/{SECRET_NAME}
+"""
+
+
+def _secret_agent_tree(tmp_path: Path) -> tuple[Path, Path]:
+    """A copied repo root holding one fixture agent that declares a compose
+    secret; returns the root and the path the secret's file would sit at."""
+    tree = _stack_tree(tmp_path)
+    agent = tree / "docker" / SECRET_AGENT
+    (agent / "secrets").mkdir(parents=True)
+    (agent / "docker-compose.yml").write_text(_SECRET_COMPOSE)
+    (agent / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    return tree, agent / "secrets" / SECRET_NAME
+
+
+def _build_and_up_calls(log_text: str) -> list[list[str]]:
+    return [c for c in _stub_calls(log_text) if c and c[0] == "compose" and ("up" in c or "build" in c)]
+
+
+def _assert_refused_before_anything_starts(result: subprocess.CompletedProcess[str], log: Path) -> None:
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert f"docker/{SECRET_AGENT}/secrets/{SECRET_NAME}" in result.stderr, result.stderr
+    # Neither the server's `up` nor any agent `build` or `up` ran.
+    assert _build_and_up_calls(log.read_text()) == [], log.read_text()
+
+
+def test_stack_up_all_refuses_a_missing_secret_file_before_starting_anything(
+    docker_stub: Path, tmp_path: Path
+) -> None:
+    _require_free_stack_port()
+    tree, _ = _secret_agent_tree(tmp_path)
+    result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    _assert_refused_before_anything_starts(result, docker_stub)
+
+
+def test_stack_up_all_refuses_a_directory_at_the_secret_path(docker_stub: Path, tmp_path: Path) -> None:
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    secret.mkdir()
+    result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    _assert_refused_before_anything_starts(result, docker_stub)
+
+
+def test_stack_up_all_accepts_an_empty_secret_file(docker_stub: Path, tmp_path: Path) -> None:
+    # Control: an empty file is the explicit "no key" choice, so the refusal
+    # above is about absence, not about the secret being declared.
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    secret.write_text("")
+    assert secret.stat().st_size == 0
+    result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _project_dirs(_stub_calls(docker_stub.read_text()), "up") == ["docker/server", f"docker/{SECRET_AGENT}"]
+
+
+def test_stack_up_server_ignores_a_missing_secret_file(docker_stub: Path, tmp_path: Path) -> None:
+    # Control: only C=all starts agents, so only C=all checks their secrets.
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    assert not secret.exists()
+    result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "server"}, cwd=tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _project_dirs(_stub_calls(docker_stub.read_text()), "up") == ["docker/server"]
