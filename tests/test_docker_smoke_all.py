@@ -31,6 +31,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKER_DIR = REPO_ROOT / "docker"
 
+# The agents docker/docker.mk lists in AGENT_DIRS; grid-signals joins when it has a smoke probe.
 AGENTS = ("interoperability-service", "realtime-control-agent")
 IDENTITIES = {"interoperability-service": "platform.presentation", "realtime-control-agent": "der.rtc"}
 RESTART_AGENT = "realtime-control-agent"

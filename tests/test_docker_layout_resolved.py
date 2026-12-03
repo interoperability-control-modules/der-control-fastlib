@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from tests.test_docker_layout import (
+    REPO_ROOT,
     check_cap_drop_all,
     check_named_volumes_only,
     check_no_cap_add,
@@ -152,10 +153,10 @@ _REAL_STACKS = [
 ]
 
 
-def test_there_are_six_real_resolutions() -> None:
-    # Not vacuous: 3 stacks, each alone and with its overlay.
-    assert len(_REAL_STACKS) == 6, _REAL_STACKS
-    assert len(discover_overlay_files()) == 3
+def test_there_are_eight_real_resolutions() -> None:
+    # Not vacuous: 4 stacks, each alone and with its overlay.
+    assert len(_REAL_STACKS) == 8, _REAL_STACKS
+    assert len(discover_overlay_files()) == 4
 
 
 @pytest.mark.parametrize(("directory", "overlay"), _REAL_STACKS)
@@ -330,6 +331,38 @@ def test_the_compose_secret_shape_passes_raw_and_resolved(docker_cli: str, tmp_p
     assert resolved["secrets"]["jwt"]["file"] == str(stack / "secrets" / "jwt"), resolved["secrets"]
     assert resolved["services"]["x"]["secrets"] == [{"source": "jwt", "target": "/run/secrets/jwt"}]
     check_resolved(path, resolved)
+
+
+_KEY_SECRET = "electricity_maps_api_key"
+_GRID_SIGNALS = REPO_ROOT / "docker" / "grid-signals"
+
+
+def _grid_signals_key_wiring(resolved: dict[str, Any]) -> tuple[str, Any, Any]:
+    service = resolved["services"]["derhost-grid-signals"]
+    return (
+        resolved["secrets"][_KEY_SECRET]["file"],
+        service["secrets"],
+        service["environment"].get("ELECTRICITY_MAPS_API_KEY_FILE"),
+    )
+
+
+def test_grid_signals_resolves_the_key_to_its_gitignored_secrets_file(docker_cli: str, tmp_path: Path) -> None:
+    resolved = resolved_stack(_GRID_SIGNALS, False, tmp_path)
+    source, mounts, env_path = _grid_signals_key_wiring(resolved)
+    assert source == str(_GRID_SIGNALS / "secrets" / _KEY_SECRET), source
+    assert mounts == [{"source": _KEY_SECRET, "target": f"/run/secrets/{_KEY_SECRET}"}], mounts
+    assert env_path == f"/run/secrets/{_KEY_SECRET}", env_path
+
+
+def test_grid_signals_overlay_swaps_only_the_secret_source_for_the_empty_file(docker_cli: str, tmp_path: Path) -> None:
+    alone = _grid_signals_key_wiring(resolved_stack(_GRID_SIGNALS, False, tmp_path))
+    overlaid = _grid_signals_key_wiring(resolved_stack(_GRID_SIGNALS, True, tmp_path))
+    source = overlaid[0]
+    assert source == str(_GRID_SIGNALS / "smoke" / _KEY_SECRET), source
+    assert (_GRID_SIGNALS / "smoke" / _KEY_SECRET).stat().st_size == 0
+    # The mount and the env path are what the agent reads; only the host source changes.
+    assert overlaid[1:] == alone[1:], (alone, overlaid)
+    assert alone[0] != source
 
 
 def test_a_profiled_service_is_resolved_and_checked(docker_cli: str, tmp_path: Path) -> None:

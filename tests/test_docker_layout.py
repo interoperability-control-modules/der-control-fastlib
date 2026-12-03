@@ -376,7 +376,7 @@ def test_top_level_sources_inside_the_project_pass(compose: dict[str, Any]) -> N
 
 def test_top_level_sources_of_every_real_compose_file_pass() -> None:
     paths = [*discover_compose_files(), *discover_overlay_files()]
-    assert len(paths) == 6, paths
+    assert len(paths) == 8, paths
     for path in paths:
         check_top_level_sources(path, load_compose(path))
 
@@ -877,7 +877,7 @@ def _touch(root: Path, *relative: str) -> None:
 
 def test_every_compose_file_name_under_docker_is_accepted() -> None:
     accepted = check_compose_file_names(DOCKER_DIR)
-    assert sorted(p.name for p in accepted) == ["compose.smoke.yml"] * 3 + ["docker-compose.yml"] * 3, accepted
+    assert sorted(p.name for p in accepted) == ["compose.smoke.yml"] * 4 + ["docker-compose.yml"] * 4, accepted
     assert [p for p in accepted if p.name == "docker-compose.yml"] == discover_compose_files()
     assert [p for p in accepted if p.name == "compose.smoke.yml"] == discover_overlay_files()
 
@@ -941,7 +941,7 @@ def test_a_compose_file_without_references_passes() -> None:
 
 def test_no_real_compose_file_includes_or_extends() -> None:
     paths = [*discover_compose_files(), *discover_overlay_files()]
-    assert len(paths) == 6, paths
+    assert len(paths) == 8, paths
     for path in paths:
         check_no_compose_references(path, load_compose(path))
 
@@ -1164,9 +1164,12 @@ def check_overlay(path: Path, compose: dict[str, Any]) -> None:
 def test_every_agent_has_a_smoke_overlay_and_the_rules_hold_on_each() -> None:
     overlays = discover_overlay_files()
     # Not vacuous: the server's overlay plus one per agent directory.
-    assert [p.parent.name for p in overlays] == ["interoperability-service", "realtime-control-agent", "server"], (
-        overlays
-    )
+    assert [p.parent.name for p in overlays] == [
+        "grid-signals",
+        "interoperability-service",
+        "realtime-control-agent",
+        "server",
+    ], overlays
     for path in overlays:
         check_overlay(path, load_compose(path))
 

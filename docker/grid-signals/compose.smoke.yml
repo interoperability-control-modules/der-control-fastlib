@@ -1,0 +1,20 @@
+# Overlay docker/smoke.sh applies on top of docker-compose.yml: every name
+# below differs from the base file, and the network is the server smoke
+# project's own, so a smoke run never touches a developer's stack-up objects.
+# The secret's source is a committed empty file, so a developer's real key is
+# never read by a smoke run.
+name: derhost-smoke-grid-signals
+
+services:
+  derhost-grid-signals:
+    image: derhost-grid-signals:smoke
+    container_name: derhost-smoke-grid-signals
+
+secrets:
+  electricity_maps_api_key:
+    file: ./smoke/electricity_maps_api_key
+
+networks:
+  derhost-net:
+    name: derhost-smoke-net
+    external: true
