@@ -1,7 +1,8 @@
-"""docker/docker.mk's real AGENT_DIRS default (#68): once it names both
-interoperability-service and realtime-control-agent, `stack-up C=all` must
-start the server then both agents, and `stack-down` must stop both agents
-before the server. test_docker_stack_commands.py exercises this wiring
+"""docker/docker.mk's real AGENT_DIRS default (#68, #162): it names
+interoperability-service, realtime-control-agent and grid-signals, so
+`stack-up C=all` must start the server then the three agents, `stack-down`
+must stop the three agents before the server, and `stack-up C=all` must refuse
+while grid-signals' key file is absent. test_docker_stack_commands.py exercises this wiring
 mechanism generically with a synthetic override; these tests exercise the
 actual default this PR sets, with no override, through the same kind of
 stub `docker` on PATH so no real daemon or image build is reached. The stub
@@ -25,6 +26,8 @@ STACK_PORT = 5410
 # The value docker.mk gives DER_AGENT_SRC where no build happens: absolute and
 # never a directory, so it cannot resolve to a real build context (#86, #148).
 NO_BUILD_PLACEHOLDER = "/dev/null/no-build"
+# The key file `stack-up C=all` requires for the default grid-signals agent.
+GRID_SIGNALS_KEY = "docker/grid-signals/secrets/electricity_maps_api_key"
 
 _OVERRIDE_KEYS = ("DERHOST_PUBLISH_HOST", "EXPECTED", "DERHOST_CHECK_BASE_URL", "C")
 _MAKE_RECURSION_KEYS = ("MAKELEVEL", "MAKEFLAGS", "MFLAGS")
@@ -179,9 +182,10 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
-def _committed_checkout(repo: Path, archived_path: str) -> None:
-    (repo / archived_path).mkdir(parents=True)
-    (repo / archived_path / "agent.py").write_text("# placeholder\n")
+def _committed_checkout(repo: Path, *archived_paths: str) -> None:
+    for archived_path in archived_paths:
+        (repo / archived_path).mkdir(parents=True)
+        (repo / archived_path / "agent.py").write_text("# placeholder\n")
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "test")
@@ -189,19 +193,25 @@ def _committed_checkout(repo: Path, archived_path: str) -> None:
     _git(repo, "commit", "-q", "-m", "init")
 
 
-def _stack_tree(tmp_path: Path, *, with_interoperability: bool = True) -> Path:
+def _stack_tree(tmp_path: Path, *, with_interoperability: bool = True, with_grid_signals_key: bool = True) -> Path:
     """A copy of this repo's Makefile and docker/ beside one committed
     checkout per agent. build.sh resolves each agent as a sibling of its
     repository root, so no DER_AGENT_SRC is needed, which `C=all` requires.
-    Returns the copied repository root."""
+    A developer's own secrets/ directories are not copied, so the key file is
+    exactly what this call makes: an empty one, or none. Returns the copied
+    repository root."""
     repo = tmp_path / "tree" / "der-control-fastlib"
     repo.mkdir(parents=True)
     shutil.copy(REPO_ROOT / "Makefile", repo / "Makefile")
-    shutil.copytree(REPO_ROOT / "docker", repo / "docker")
+    shutil.copytree(REPO_ROOT / "docker", repo / "docker", ignore=shutil.ignore_patterns("secrets"))
     interop_path = "src/interoperability" if with_interoperability else "elsewhere"
-    # Only the agents in docker.mk AGENT_DIRS: grid-signals is not listed there yet.
     _committed_checkout(repo.parent / "interoperability-service", interop_path)
     _committed_checkout(repo.parent / "realtime-control-agent", "rt_control")
+    _committed_checkout(repo.parent / "grid-signals", "grid_signals_agent", "price_signal", "co2_signal")
+    if with_grid_signals_key:
+        key = repo / GRID_SIGNALS_KEY
+        key.parent.mkdir()
+        key.write_text("")
     return repo
 
 
@@ -246,7 +256,7 @@ def test_stub_refuses_an_agent_compose_file_it_cannot_load(docker_stub: Path) ->
     assert _load_results(docker_stub) == ["up rc=1"]
 
 
-def test_stack_down_default_stops_both_agents_before_the_server(docker_stub: Path) -> None:
+def test_stack_down_default_stops_all_three_agents_before_the_server(docker_stub: Path) -> None:
     result = _run_make("stack-down")
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _stub_calls(docker_stub.read_text())
@@ -254,19 +264,21 @@ def test_stack_down_default_stops_both_agents_before_the_server(docker_stub: Pat
     assert dirs == [
         "docker/interoperability-service",
         "docker/realtime-control-agent",
+        "docker/grid-signals",
         "docker/server",
     ], dirs
     # Each call must have loaded: an agent compose file that cannot load makes
     # `down` fail, which the recipe's `|| true` hides, leaving the agent up.
-    assert _load_results(docker_stub) == ["down rc=0"] * 3
+    assert _load_results(docker_stub) == ["down rc=0"] * 4
     agent_downs = [(name, src) for sub, name, src, _ in _agent_events(docker_stub.read_text()) if sub == "down"]
     assert agent_downs == [
         ("interoperability-service", NO_BUILD_PLACEHOLDER),
         ("realtime-control-agent", NO_BUILD_PLACEHOLDER),
+        ("grid-signals", NO_BUILD_PLACEHOLDER),
     ], agent_downs
 
 
-def test_stack_status_default_covers_the_server_and_both_agents(docker_stub: Path) -> None:
+def test_stack_status_default_covers_the_server_and_all_three_agents(docker_stub: Path) -> None:
     result = _run_make("stack-status")
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _stub_calls(docker_stub.read_text())
@@ -275,16 +287,20 @@ def test_stack_status_default_covers_the_server_and_both_agents(docker_stub: Pat
         "docker/server",
         "docker/interoperability-service",
         "docker/realtime-control-agent",
+        "docker/grid-signals",
     ], dirs
-    assert _load_results(docker_stub) == ["ps rc=0"] * 3
+    assert _load_results(docker_stub) == ["ps rc=0"] * 4
     agent_ps = [(name, src) for sub, name, src, _ in _agent_events(docker_stub.read_text()) if sub == "ps"]
     assert agent_ps == [
         ("interoperability-service", NO_BUILD_PLACEHOLDER),
         ("realtime-control-agent", NO_BUILD_PLACEHOLDER),
+        ("grid-signals", NO_BUILD_PLACEHOLDER),
     ], agent_ps
 
 
-def test_stack_up_all_default_builds_and_starts_the_server_then_both_agents(docker_stub: Path, tmp_path: Path) -> None:
+def test_stack_up_all_default_builds_and_starts_the_server_then_the_three_agents(
+    docker_stub: Path, tmp_path: Path
+) -> None:
     _require_free_stack_port()
     tree = _stack_tree(tmp_path)
     result = _run_make("stack-up", overrides={"C": "all"}, cwd=tree)
@@ -295,6 +311,7 @@ def test_stack_up_all_default_builds_and_starts_the_server_then_both_agents(dock
         "docker/server",
         "docker/interoperability-service",
         "docker/realtime-control-agent",
+        "docker/grid-signals",
     ], dirs
     # Each agent is built by its own build.sh (check-clean and git archive
     # included) and then started without a build, under a placeholder
@@ -305,8 +322,14 @@ def test_stack_up_all_default_builds_and_starts_the_server_then_both_agents(dock
         ("up", "interoperability-service"),
         ("build", "realtime-control-agent"),
         ("up", "realtime-control-agent"),
+        ("build", "grid-signals"),
+        ("up", "grid-signals"),
     ], events
-    sibling_checkouts = {str(tree.parent / "interoperability-service"), str(tree.parent / "realtime-control-agent")}
+    sibling_checkouts = {
+        str(tree.parent / "interoperability-service"),
+        str(tree.parent / "realtime-control-agent"),
+        str(tree.parent / "grid-signals"),
+    }
     for sub, _, der_agent_src, call in events:
         if sub == "build":
             assert der_agent_src != NO_BUILD_PLACEHOLDER and der_agent_src not in sibling_checkouts, der_agent_src
@@ -394,11 +417,12 @@ def test_stack_down_carries_on_past_a_failing_agent_then_exits_non_zero(
     assert result.returncode != 0, result.stdout + result.stderr
     assert "Error: down failed for: interoperability-service" in result.stderr, result.stderr
     assert "realtime-control-agent" not in result.stderr, result.stderr
-    # The failing agent does not stop the other agent or the server.
+    # The failing agent does not stop the other agents or the server.
     dirs = _project_dirs(_stub_calls(docker_stub.read_text()), "down")
     assert dirs == [
         "docker/interoperability-service",
         "docker/realtime-control-agent",
+        "docker/grid-signals",
         "docker/server",
     ], dirs
 
@@ -531,3 +555,35 @@ def test_stack_up_server_ignores_a_missing_secret_file(docker_stub: Path, tmp_pa
     result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "server"}, cwd=tree)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _project_dirs(_stub_calls(docker_stub.read_text()), "up") == ["docker/server"]
+
+
+# --- The real default's grid-signals key file (#162). ------------------------
+
+
+def test_stack_up_all_default_refuses_without_the_grid_signals_key_file(docker_stub: Path, tmp_path: Path) -> None:
+    _require_free_stack_port()
+    tree = _stack_tree(tmp_path, with_grid_signals_key=False)
+    assert not (tree / GRID_SIGNALS_KEY).exists()
+    result = _run_make("stack-up", overrides={"C": "all"}, cwd=tree)
+    assert result.returncode != 0, result.stdout + result.stderr
+    expected = f"Error: secret file {GRID_SIGNALS_KEY} is missing or not a regular file"
+    assert expected in result.stderr, result.stderr
+    # Neither the server's `up` nor any agent `build` or `up` ran.
+    assert _build_and_up_calls(docker_stub.read_text()) == [], docker_stub.read_text()
+
+
+def test_stack_up_all_default_starts_the_server_then_three_agents_with_an_empty_key_file(
+    docker_stub: Path, tmp_path: Path
+) -> None:
+    # Control for the refusal above: an empty file is the "no key" choice.
+    _require_free_stack_port()
+    tree = _stack_tree(tmp_path)
+    assert (tree / GRID_SIGNALS_KEY).stat().st_size == 0
+    result = _run_make("stack-up", overrides={"C": "all"}, cwd=tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _project_dirs(_stub_calls(docker_stub.read_text()), "up") == [
+        "docker/server",
+        "docker/interoperability-service",
+        "docker/realtime-control-agent",
+        "docker/grid-signals",
+    ]

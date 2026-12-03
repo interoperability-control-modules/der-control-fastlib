@@ -37,20 +37,25 @@ Run from the repository root.
 
 - `make stack-up C=server` - build and start the server.
 - `make stack-up C=all` - start the server, then every directory in
-  `AGENT_DIRS` (`docker/docker.mk`): interoperability-service and
-  realtime-control-agent. Each agent is built by its own `build.sh` (dirty
-  checkout refused) and started with `--no-build`; the first failure stops
-  the run. `C=all` refuses to start while `DER_AGENT_SRC` is set, since it
-  would apply to every agent; each uses its sibling checkout by default. It
-  also refuses while `DERHOST_BUILD_OVERLAY` is set: only `stack-smoke` sets
-  it, and a `build.sh` accepts no file but its own `compose.smoke.yml`.
+  `AGENT_DIRS` (`docker/docker.mk`): interoperability-service,
+  realtime-control-agent and grid-signals. Each agent is built by its own
+  `build.sh` (dirty checkout refused) and started with `--no-build`; the first
+  failure stops the run. `C=all` refuses, before it builds or starts anything,
+  when `docker/grid-signals/secrets/electricity_maps_api_key` is not a regular
+  file; an empty file is the "no key" choice (see "grid-signals and its
+  Electricity Maps key"). It refuses to start while `DER_AGENT_SRC` is set,
+  since it would apply to every agent; each uses its sibling checkout by
+  default. It also refuses while `DERHOST_BUILD_OVERLAY` is set: only
+  `stack-smoke` sets it, and a `build.sh` accepts no file but its own
+  `compose.smoke.yml`.
 - `make stack-down` - stop everything under `docker/` (each agent first, then
   the server, since agents join the server's network and it must be free of
   attached containers before the server's own `down` can remove it). A failed
   agent `down` does not stop the rest; the command exits non-zero at the end
   naming each agent whose `down` failed.
 - `make stack-status` - `docker compose ps` for each stack.
-- `make stack-smoke` - smoke-test the server and every `AGENT_DIRS` agent in
+- `make stack-smoke` - smoke-test the server and every `AGENT_DIRS` agent
+  (interoperability-service, realtime-control-agent and grid-signals) in
   their own `derhost-smoke` projects (see "Smoke test").
 - `make stack-check` - `GET /connections` from the host and confirm the
   identities in `EXPECTED` (comma-separated) are connected; `EXPECTED=`
@@ -85,8 +90,12 @@ or the config store.
 - An empty file means CO2 signals stay off: the agent logs
   `CO2 signals off: no Electricity Maps key` and makes no Electricity Maps
   call. Price signals are unaffected.
-- `make stack-smoke` never reads this file: the smoke overlay points the
-  secret at the committed empty `docker/grid-signals/smoke/electricity_maps_api_key`.
+- `make stack-up C=all` refuses to start anything while this file is missing
+  or not a regular file. Run `touch docker/grid-signals/secrets/electricity_maps_api_key`
+  once if you have no key.
+- `make stack-smoke` never reads this file, so it runs with or without it: the
+  smoke overlay points the secret at the committed empty
+  `docker/grid-signals/smoke/electricity_maps_api_key`.
 - To run it by hand after `make stack-up C=server`: `bash build.sh`, then
   `docker compose up -d --no-build` in `docker/grid-signals`, with
   `DER_AGENT_SRC=/dev/null/no-build` set (see its `.env.example`).

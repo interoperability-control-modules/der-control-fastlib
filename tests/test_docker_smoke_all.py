@@ -31,9 +31,23 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKER_DIR = REPO_ROOT / "docker"
 
-# The agents docker/docker.mk lists in AGENT_DIRS; grid-signals joins when it has a smoke probe.
-AGENTS = ("interoperability-service", "realtime-control-agent")
-IDENTITIES = {"interoperability-service": "platform.presentation", "realtime-control-agent": "der.rtc"}
+# The agents docker/docker.mk lists in AGENT_DIRS.
+AGENTS = ("interoperability-service", "realtime-control-agent", "grid-signals")
+IDENTITIES = {
+    "interoperability-service": "platform.presentation",
+    "realtime-control-agent": "der.rtc",
+    "grid-signals": "der.grid_signals",
+}
+# The stub server below answers RPC only, so grid-signals' topic probe is swapped
+# for an RPC probe in the copied tree; the shipped probe is run by
+# test_docker_smoke_probe.py.
+_GRID_SIGNALS_STUB_PROBE = {
+    "identity": "der.grid_signals",
+    "kind": "rpc",
+    "method": "publish_price_signal",
+    "args": [],
+    "expect": {"type": "list", "min_length": 1},
+}
 RESTART_AGENT = "realtime-control-agent"
 RESTART_CONTAINER = f"derhost-smoke-{RESTART_AGENT}"
 ALL_SMOKE_PROJECTS = {"derhost-smoke", *(f"derhost-smoke-{a}" for a in AGENTS)}
@@ -262,6 +276,7 @@ def smoke_tree(tmp_path: Path) -> Path:
         build = tree / "docker" / agent / "build.sh"
         build.write_text(_BUILD_STUB)
         build.chmod(0o755)
+    (tree / "docker" / "grid-signals" / "smoke-probe.json").write_text(json.dumps(_GRID_SIGNALS_STUB_PROBE))
     return tree
 
 
@@ -451,10 +466,11 @@ def test_each_listed_agent_is_probed_once_with_its_own_probe_file_before_the_res
     ]
     assert {c["path"] for c in connections.rpc_calls} == {"/api/rpc/call"}
     # No probe saw the restarted container stopped, so all ran before the restart.
-    assert [c["stops_so_far"] for c in connections.rpc_calls] == [0, 0]
+    assert [c["stops_so_far"] for c in connections.rpc_calls] == [0, 0, 0]
     assert "[smoke] probe interoperability-service" in result.stdout
     assert "probe ok: platform.presentation lookup_transform: list length 1" in result.stdout, result.stdout
     assert "probe ok: der.rtc list_modes: list length 1" in result.stdout, result.stdout
+    assert "probe ok: der.grid_signals publish_price_signal: list length 1" in result.stdout, result.stdout
     assert "none yet" not in result.stdout
     assert "smoke passed" in result.stdout
 

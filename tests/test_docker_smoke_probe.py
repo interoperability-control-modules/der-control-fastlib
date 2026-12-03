@@ -1085,3 +1085,28 @@ def test_the_interpreter_imports_only_the_standard_library() -> None:
     } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
     assert imported, "the scan found no imports"
     assert imported <= set(sys.stdlib_module_names) | {"__future__"}, imported
+
+
+# --- the shipped grid-signals probe (#162). ---------------------------------
+
+GRID_SIGNALS_PROBE_FILE = DOCKER_DIR / "grid-signals" / "smoke-probe.json"
+
+
+def test_the_shipped_grid_signals_probe_passes_a_float_price_and_fails_a_string_price(
+    tmp_path: Path, bus: _BusServer
+) -> None:
+    shipped = json.loads(GRID_SIGNALS_PROBE_FILE.read_text(encoding="utf-8"))
+    assert shipped == {**TOPIC_PROBE, "within_s": 30}
+    dockerfile = (DOCKER_DIR / "grid-signals" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.findall(r'"--identity", "([^"]*)"', dockerfile) == [shipped["identity"]]
+    bus.on_trigger = [_pub()]
+    good = _probe(GRID_SIGNALS_PROBE_FILE, bus.url, "--identity", SENDER, "--timeout", "10")
+    assert good.returncode == 0, good.stderr
+    assert good.stdout.strip() == (
+        f"probe ok: {SENDER} published {TOPIC} after publish_price_signal int value ok: float value ok"
+    )
+    # A price that arrives as text is a different message, not a passing one.
+    bus.on_trigger = [_pub(message=[{"tou": "12.5"}, PRICE_MESSAGE[1]])]
+    bad = _probe(GRID_SIGNALS_PROBE_FILE, bus.url, "--identity", SENDER, "--timeout", "10")
+    assert bad.returncode == 1, bad.stdout
+    assert "float" in bad.stderr, bad.stderr

@@ -74,7 +74,7 @@ pass-through = $(if $(filter-out undefined,$($(1)_ORIGIN)),$(1)=$(call shell-saf
 # (a path under /dev/null can never be a directory, so no build can read it);
 # stack-up builds through each agent's own build.sh (check-clean and git
 # archive included) first, then starts it with --no-build.
-AGENT_DIRS := interoperability-service realtime-control-agent
+AGENT_DIRS := interoperability-service realtime-control-agent grid-signals
 
 # AGENT_DIRS may come from the command line and reaches recipes as text, so it
 # is validated at parse time from `$(value ...)`, which never expands a
