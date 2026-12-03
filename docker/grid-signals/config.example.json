@@ -1,0 +1,24 @@
+{
+  "campus": "PNNL",
+  "building": "SEB",
+  "run_dayahead_schedule": "0 0 * * *",
+  "run_realtime_schedule": "0 * * * *",
+  "type_of_grid_service_signals": {
+    "price": {
+      "window_length": 24,
+      "type_of_price_signal": "TOU",
+      "type_of_tou_pricing": "standard",
+      "TOU_pricing": {
+        "interval": {"off-peak": [[0, 7], [21, 23]], "mid-peak": [[7, 10], [18, 21]], "on-peak": [[10, 18]]},
+        "pricing": {"off-peak": 0.13246, "mid-peak": 0.15878, "on-peak": 0.19598}
+      }
+    },
+    "co2": {
+      "real-time": true,
+      "method": "API",
+      "API_information": {
+        "zone": "US-CAL-BANC"
+      }
+    }
+  }
+}

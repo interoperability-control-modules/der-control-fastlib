@@ -72,6 +72,25 @@ before any docker call, when it holds a character other than `a-z`, `0-9`,
 reserved names `server` and `smoke`. `SERVER_PROJECT_NAME` cannot be set: a
 value on the command line is ignored and the project stays `derhost-server`.
 
+## grid-signals and its Electricity Maps key
+
+`docker/grid-signals/` runs grid-signals as `der.grid_signals`. Its Electricity
+Maps key reaches the container only as the compose secret
+`electricity_maps_api_key`, never through an image layer, an environment value
+or the config store.
+
+- Put the key in `docker/grid-signals/secrets/electricity_maps_api_key`
+  (gitignored). The container runs as uid 1000, so the file must be readable
+  by uid 1000.
+- An empty file means CO2 signals stay off: the agent logs
+  `CO2 signals off: no Electricity Maps key` and makes no Electricity Maps
+  call. Price signals are unaffected.
+- `make stack-smoke` never reads this file: the smoke overlay points the
+  secret at the committed empty `docker/grid-signals/smoke/electricity_maps_api_key`.
+- To run it by hand after `make stack-up C=server`: `bash build.sh`, then
+  `docker compose up -d --no-build` in `docker/grid-signals`, with
+  `DER_AGENT_SRC=/dev/null/no-build` set (see its `.env.example`).
+
 ## Only one stack on port 5410 at a time
 
 The root `docker-compose.yml` stack and `docker/server/docker-compose.yml`

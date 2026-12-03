@@ -199,6 +199,7 @@ def _stack_tree(tmp_path: Path, *, with_interoperability: bool = True) -> Path:
     shutil.copy(REPO_ROOT / "Makefile", repo / "Makefile")
     shutil.copytree(REPO_ROOT / "docker", repo / "docker")
     interop_path = "src/interoperability" if with_interoperability else "elsewhere"
+    # Only the agents in docker.mk AGENT_DIRS: grid-signals is not listed there yet.
     _committed_checkout(repo.parent / "interoperability-service", interop_path)
     _committed_checkout(repo.parent / "realtime-control-agent", "rt_control")
     return repo

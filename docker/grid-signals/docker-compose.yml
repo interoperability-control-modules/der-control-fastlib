@@ -1,0 +1,56 @@
+# grid-signals, in its own container on derhost-net.
+#
+# derhost-base:local must exist before this file builds (docker/server/
+# Dockerfile, --target base): run build.sh in this directory, which builds
+# it if missing and refuses a dirty agent checkout unless ALLOW_DIRTY=1.
+#
+# The Electricity Maps key reaches the container only as the compose secret
+# below. Put it in ./secrets/electricity_maps_api_key (gitignored, readable
+# by uid 1000); an empty file means CO2 signals stay off.
+
+name: derhost-grid-signals
+
+services:
+  derhost-grid-signals:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      additional_contexts:
+        agent_src: ${DER_AGENT_SRC:?run build.sh}
+      args:
+        AGENT_REVISION: ${AGENT_REVISION:-unknown}
+    image: derhost-grid-signals:local
+    container_name: derhost-grid-signals
+    user: "1000"
+    environment:
+      VOLTTRON_HOME: /var/volttron
+      AEMS_MESSAGE_BUS_ADDRESS: ws://derhost-server:8000
+      ELECTRICITY_MAPS_API_KEY_FILE: /run/secrets/electricity_maps_api_key
+    secrets:
+      - electricity_maps_api_key
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    mem_limit: 256m
+    pids_limit: 100
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import sys; sys.exit(0 if b'start-legacy.py' in open('/proc/1/cmdline','rb').read() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - derhost-net
+
+secrets:
+  electricity_maps_api_key:
+    file: ./secrets/electricity_maps_api_key
+
+networks:
+  derhost-net:
+    external: true

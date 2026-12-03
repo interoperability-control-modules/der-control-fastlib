@@ -1,0 +1,10 @@
+# Third-party packages the agent's three packages import beyond the standard
+# library and what derhost-base already carries (gevent and python-dateutil
+# are base dependencies): pandas and numpy (agent.py, price_signal/comed.py)
+# and requests (price_signal/pjm.py, co2_signal/co2_api.py).
+# volttron is intentionally excluded: installing it would switch the agent's
+# import guard to the modern volttron.client.* path, which fastlib's
+# compatibility shim does not cover.
+pandas
+numpy
+requests
