@@ -159,6 +159,49 @@ print(str(parsed))
 endef
 export DERHOST_RESOLVE_PY
 
+# Refuses an agent whose compose file declares a secret whose file is not a
+# regular file: `docker compose config` accepts the absence, and `up` would
+# only notice after the server is up and the image is built. An empty file is
+# valid and means "run without the key".
+define DERHOST_SECRET_CHECK_PY
+import json
+import os
+import subprocess
+import sys
+
+compose_file = os.environ["DERHOST_COMPOSE_FILE"]
+project_dir = os.environ["DERHOST_PROJECT_DIR"]
+
+try:
+    result = subprocess.run(
+        ["docker", "compose", "-f", compose_file, "--project-directory", project_dir, "config", "--format", "json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    secrets = json.loads(result.stdout).get("secrets") or {}
+except subprocess.CalledProcessError as exc:
+    print(f"Error: docker compose config failed for {compose_file}: {(exc.stderr or '').strip()}", file=sys.stderr)
+    sys.exit(1)
+except (OSError, json.JSONDecodeError) as exc:
+    print(f"Error: could not read the secrets of {compose_file}: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+missing = []
+for spec in secrets.values():
+    path = spec.get("file") if isinstance(spec, dict) else None
+    if path and not os.path.isfile(path):
+        missing.append(os.path.relpath(path))
+for path in missing:
+    print(
+        f"Error: secret file {path} is missing or not a regular file; create it first "
+        f"(an empty file runs without the key)",
+        file=sys.stderr,
+    )
+sys.exit(1 if missing else 0)
+endef
+export DERHOST_SECRET_CHECK_PY
+
 define DERHOST_BIND_CHECK_PY
 import errno
 import os
@@ -284,6 +327,11 @@ stack-up: ## Start the stack: C=server or C=all (server first, then any other do
 	if [ "$$c" = "all" ] && [ -n "$${DERHOST_BUILD_OVERLAY:-}" ]; then \
 		echo "Error: DERHOST_BUILD_OVERLAY is set; build.sh would tag the :smoke images while C=all starts the :local ones, so unset it (make stack-smoke sets it for its own builds)" >&2; \
 		exit 1; \
+	fi; \
+	if [ "$$c" = "all" ]; then \
+		for f in $$OTHER_COMPOSE_FILES; do \
+			printf '%s\n' "$$DERHOST_SECRET_CHECK_PY" | DERHOST_COMPOSE_FILE="$$f" DERHOST_PROJECT_DIR="$$(dirname "$$f")" DER_AGENT_SRC=/dev/null/no-build python3 - || exit 1; \
+		done; \
 	fi
 	$(call pass-through,DERHOST_PUBLISH_HOST) $(MAKE) --no-print-directory stack-preflight
 	@$(call pass-through,DERHOST_PUBLISH_HOST) docker compose -p $(SERVER_PROJECT_NAME) -f $(SERVER_COMPOSE) --project-directory $(SERVER_PROJECT_DIR) up -d --build

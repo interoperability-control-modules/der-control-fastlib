@@ -744,8 +744,9 @@ def test_stack_up_passes_server_project_name(docker_stub: Path, monkeypatch: pyt
 #
 # AGENT_DIRS is empty at this PR (#68), so these tests add one entry on the
 # `make` command line, standing in for the per-agent PR that will list a real
-# directory; the directory holds only the build.sh stack-up runs before it
-# starts an agent, since the stub `docker` never reads a compose file.
+# directory; the directory holds the build.sh stack-up runs before it starts
+# an agent and a minimal compose file, which the stub `docker` forwards to the
+# real `docker compose config` for the secret-file preflight.
 
 
 @pytest.fixture
@@ -754,9 +755,12 @@ def agent_fixture_dir() -> Iterator[Path]:
     path.mkdir()
     build_sh = path / "build.sh"
     build_sh.write_text("#!/usr/bin/env bash\nexit 0\n")
+    compose = path / "docker-compose.yml"
+    compose.write_text("services:\n  agent:\n    image: example.invalid/agent-fixture:local\n")
     try:
         yield path
     finally:
+        compose.unlink()
         build_sh.unlink()
         path.rmdir()
 
