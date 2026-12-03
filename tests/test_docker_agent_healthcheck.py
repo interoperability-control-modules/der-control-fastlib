@@ -19,7 +19,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCKER_DIR = REPO_ROOT / "docker"
-AGENTS = ("interoperability-service", "realtime-control-agent")
+AGENTS = ("interoperability-service", "realtime-control-agent", "grid-signals")
 
 SELF_MATCHING_CODE = (
     "import os,sys; sys.exit(0 if any(b'start-legacy.py' in open(f'/proc/{p}/cmdline','rb').read() "
