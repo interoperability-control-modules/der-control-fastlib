@@ -1,0 +1,9 @@
+{
+  "identity": "der.grid_signals",
+  "kind": "topic",
+  "topic": "devices/PNNL/grid_information/price/all",
+  "within_s": 30,
+  "trigger": {"method": "publish_price_signal", "args": [], "expect": {"type": "int"}},
+  "select": [0, "tou"],
+  "expect": {"type": "float"}
+}
