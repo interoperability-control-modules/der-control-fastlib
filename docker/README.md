@@ -41,8 +41,8 @@ Run from the repository root.
   realtime-control-agent and grid-signals. Each agent is built by its own
   `build.sh` (dirty checkout refused) and started with `--no-build`; the first
   failure stops the run. `C=all` refuses, before it builds or starts anything,
-  when `docker/grid-signals/secrets/electricity_maps_api_key` is not a regular
-  file; an empty file is the "no key" choice (see "grid-signals and its
+  when `docker/grid-signals/secrets/electricity_maps_api_key` is not a readable
+  regular file; an empty file is the "no key" choice (see "grid-signals and its
   Electricity Maps key"). It refuses to start while `DER_AGENT_SRC` is set,
   since it would apply to every agent; each uses its sibling checkout by
   default. It also refuses while `DERHOST_BUILD_OVERLAY` is set: only
@@ -91,7 +91,7 @@ or the config store.
   `CO2 signals off: no Electricity Maps key` and makes no Electricity Maps
   call. Price signals are unaffected.
 - `make stack-up C=all` refuses to start anything while this file is missing
-  or not a regular file. Run `touch docker/grid-signals/secrets/electricity_maps_api_key`
+  or not a readable regular file. Run `touch docker/grid-signals/secrets/electricity_maps_api_key`
   once if you have no key.
 - `make stack-smoke` never reads this file, so it runs with or without it: the
   smoke overlay points the secret at the committed empty

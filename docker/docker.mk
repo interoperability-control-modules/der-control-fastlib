@@ -160,9 +160,9 @@ endef
 export DERHOST_RESOLVE_PY
 
 # Refuses an agent whose compose file declares a secret whose file is not a
-# regular file: `docker compose config` accepts the absence, and `up` would
-# only notice after the server is up and the image is built. An empty file is
-# valid and means "run without the key".
+# readable regular file: `docker compose config` accepts the absence, and `up`
+# would only notice after the server is up and the image is built. An empty
+# file is valid and means "run without the key".
 define DERHOST_SECRET_CHECK_PY
 import json
 import os
@@ -188,17 +188,22 @@ except (OSError, json.JSONDecodeError) as exc:
     sys.exit(1)
 
 missing = []
+unreadable = []
 for spec in secrets.values():
     path = spec.get("file") if isinstance(spec, dict) else None
     if path and not os.path.isfile(path):
         missing.append(os.path.relpath(path))
+    elif path and not os.access(path, os.R_OK):
+        unreadable.append(os.path.relpath(path))
 for path in missing:
     print(
         f"Error: secret file {path} is missing or not a regular file; create it first "
         f"(an empty file runs without the key)",
         file=sys.stderr,
     )
-sys.exit(1 if missing else 0)
+for path in unreadable:
+    print(f"Error: secret file {path} is not readable; the container user could not read it either", file=sys.stderr)
+sys.exit(1 if missing or unreadable else 0)
 endef
 export DERHOST_SECRET_CHECK_PY
 
