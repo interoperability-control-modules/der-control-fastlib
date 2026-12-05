@@ -365,6 +365,21 @@ step_job_probes() {
     done
 }
 
+# The smoke overlay mounts an empty Electricity Maps key, so grid-signals must
+# say it left CO2 off; a probe that reads price only would pass with CO2 on.
+step_co2_stays_off() {
+    local container="derhost-smoke-grid-signals" off_line="CO2 signals off: no Electricity Maps key"
+    local candidate listed=0 agent_log
+    for candidate in "${AGENTS[@]+"${AGENTS[@]}"}"; do
+        [ "$candidate" != "grid-signals" ] || listed=1
+    done
+    [ "$listed" -eq 1 ] || return 0
+    log "check CO2 signals stay off in $container"
+    agent_log="$(timeout -k "$KILL_GRACE" "$STEP_TIMEOUT" docker logs "$container" 2>&1)" ||
+        die "cannot read the log of $container"
+    [[ "$agent_log" == *"$off_line"* ]] || die "$container did not log \"$off_line\""
+}
+
 step_restart() {
     local dir="$RESTART_DIR" container identity before after
     local listed=0 candidate
@@ -468,6 +483,7 @@ main() {
     fi
 
     step_job_probes
+    step_co2_stays_off
     step_restart
 
     # CLEANED_UP stays 0 until teardown returns, so a signal during it reruns

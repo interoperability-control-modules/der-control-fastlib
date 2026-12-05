@@ -11,7 +11,9 @@ what compose resolves, not about what the stub is told.
 
 from __future__ import annotations
 
+import base64
 import fcntl
+import hashlib
 import http.server
 import json
 import os
@@ -19,6 +21,7 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -49,6 +52,31 @@ _GRID_SIGNALS_STUB_PROBE = {
     "args": [],
     "expect": {"type": "list", "min_length": 1},
 }
+# The topic and price the shipped grid-signals probe waits for, written out here
+# on purpose: a copy read from the shipped file would follow a changed topic.
+SHIPPED_TOPIC = "devices/PNNL/grid_information/price/all"
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _ws_frame(opcode: int, payload: bytes) -> bytes:
+    """One unmasked server frame, as the bus sends it."""
+    if len(payload) < 126:
+        return bytes([0x80 | opcode, len(payload)]) + payload
+    return bytes([0x80 | opcode, 126]) + struct.pack("!H", len(payload)) + payload
+
+
+def _price_publish(topic: str = SHIPPED_TOPIC, tou: Any = 12.5) -> bytes:
+    message = {
+        "type": "pubsub_message",
+        "timestamp": "t",
+        "topic": topic,
+        "sender": "der.grid_signals",
+        "headers": {},
+        "message": [{"tou": tou}, {"tou": {"units": "cents", "tz": "PST", "type": "float"}}],
+    }
+    return _ws_frame(0x1, json.dumps(message).encode())
+
+
 RESTART_AGENT = "realtime-control-agent"
 RESTART_CONTAINER = f"derhost-smoke-{RESTART_AGENT}"
 ALL_SMOKE_PROJECTS = {"derhost-smoke", *(f"derhost-smoke-{a}" for a in AGENTS)}
@@ -142,6 +170,12 @@ elif [ "${1-}" = "container" ] && [ "${2-}" = "inspect" ]; then
     else
         printf 'T%s\\n' "$(/usr/bin/grep -c 'ARGS: start ' "$STUB_LOG" || true)"
     fi
+elif [ "${1-}" = "logs" ]; then
+    # What grid-signals logs on an empty key, unless a test names other output.
+    if [ -n "${STUB_LOGS_EXIT-}" ]; then
+        exit "$STUB_LOGS_EXIT"
+    fi
+    printf '%s\n' "${STUB_LOGS_OUTPUT-INFO CO2 signals off: no Electricity Maps key}"
 elif [ "${1-}" = "tag" ] || [ "${1-}" = "stop" ] || [ "${1-}" = "start" ] || [ "${1-}" = "restart" ]; then
     exit 0
 else
@@ -198,13 +232,18 @@ class _ConnectionsServer:
     """Serves /connections from the stub log: every identity, except that the
     restarted agent is absent while its container's last logged event is a stop.
     POST /api/rpc/call records the request and answers from `rpc_replies` by
-    agent_id, with a passing non-empty list for an identity not listed there."""
+    agent_id, with a passing non-empty list for an identity not listed there.
+    WS /monitor/{id} is a bus monitor: after an RPC for an agent_id in
+    `publish_after_rpc` it sends those frames, then a close frame."""
 
     def __init__(self, log_path: Path, always_connected: bool = False, never_returns: bool = False) -> None:
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:  # noqa: N802 - http.server API
+                if self.path.startswith("/monitor/"):
+                    self.serve_monitor()
+                    return
                 body = json.dumps({"connections": {i: {} for i in outer.connected()}}).encode()
                 status = 500 if outer.fail_after_stop and outer.restart_container_stopped() else 200
                 self.send_response(status)
@@ -213,12 +252,37 @@ class _ConnectionsServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def serve_monitor(self) -> None:
+                accept = base64.b64encode(
+                    hashlib.sha1((self.headers["Sec-WebSocket-Key"] + _WS_GUID).encode()).digest()  # noqa: S324 - RFC 6455
+                ).decode()
+                self.wfile.write(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode()
+                )
+                self.wfile.flush()
+                outer.monitor_events.append(("open", self.path))
+                outer.monitors.append(self.wfile)
+                try:
+                    # Client frames are masked and, here, only ever a close.
+                    while len(head := self.rfile.read(2)) == 2:
+                        self.rfile.read(4 + (head[1] & 0x7F))
+                        if head[0] & 0x0F == 0x8:
+                            break
+                except OSError:
+                    pass
+                finally:
+                    outer.monitors.remove(self.wfile)
+
             def do_POST(self) -> None:  # noqa: N802 - http.server API
                 length = int(self.headers.get("Content-Length", "0"))
                 call = json.loads(self.rfile.read(length))
                 call["path"] = self.path
                 call["stops_so_far"] = len(outer._restart_events("stop"))
                 outer.rpc_calls.append(call)
+                outer.monitor_events.append(("rpc", call["agent_id"]))
                 reply = outer.rpc_replies.get(call["agent_id"], {"success": True, "result": [{"stub": True}]})
                 body = json.dumps(reply).encode()
                 self.send_response(200)
@@ -226,12 +290,24 @@ class _ConnectionsServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                self.wfile.flush()
+                for wfile in list(outer.monitors):
+                    for wire in outer.publish_after_rpc.get(call["agent_id"], []):
+                        wfile.write(wire)
+                    if call["agent_id"] in outer.publish_after_rpc:
+                        # A bus that ends the monitor lets a probe that saw no
+                        # matching frame fail at once instead of at within_s.
+                        wfile.write(_ws_frame(0x8, struct.pack("!H", 1000)))
+                    wfile.flush()
 
             def log_message(self, *args: Any) -> None:
                 return
 
         self.log_path = log_path
         self.rpc_calls: list[dict[str, Any]] = []
+        self.monitor_events: list[tuple[str, str]] = []
+        self.monitors: list[Any] = []
+        self.publish_after_rpc: dict[str, list[bytes]] = {}
         self.rpc_replies: dict[str, dict[str, Any]] = {}
         self.always_connected = always_connected
         self.never_returns = never_returns
@@ -239,7 +315,7 @@ class _ConnectionsServer:
         # while the restarted agent is stopped (an error, not "MISSING").
         self.hidden: set[str] = set()
         self.fail_after_stop = False
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def _restart_events(self, only: str | None = None) -> list[str]:
@@ -516,6 +592,100 @@ def test_each_listed_agent_is_probed_once_with_its_own_probe_file_before_the_res
     assert "probe ok: der.grid_signals publish_price_signal: list length 1" in result.stdout, result.stdout
     assert "none yet" not in result.stdout
     assert "smoke passed" in result.stdout
+
+
+@pytest.fixture
+def shipped_probe_tree(smoke_tree: Path) -> Path:
+    """smoke_tree with grid-signals' own topic probe, not the RPC stand-in."""
+    shutil.copy2(DOCKER_DIR / "grid-signals" / "smoke-probe.json", smoke_tree / "docker" / "grid-signals")
+    return smoke_tree
+
+
+def test_the_shipped_grid_signals_topic_probe_runs_in_smoke_against_a_bus(
+    shipped_probe_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    connections.rpc_replies["der.grid_signals"] = {"success": True, "result": 24}
+    connections.publish_after_rpc["der.grid_signals"] = [_price_publish()]
+    result = _make_smoke(shipped_probe_tree, stub_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        f"probe ok: der.grid_signals published {SHIPPED_TOPIC} after publish_price_signal int value ok: float value ok"
+        in result.stdout
+    ), result.stdout
+    # The monitor opened before the trigger, so the publish could not be missed.
+    grid_events = [
+        e
+        for e in connections.monitor_events
+        if e[1].startswith("/monitor/smoke-der.grid_signals-") or e[1] == "der.grid_signals"
+    ]
+    assert [kind for kind, _ in grid_events] == ["open", "rpc"], connections.monitor_events
+
+
+def test_a_changed_grid_signals_topic_fails_smoke(
+    shipped_probe_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    # Control: the run above can fail. The bus still publishes the real topic.
+    path = shipped_probe_tree / "docker" / "grid-signals" / "smoke-probe.json"
+    probe = json.loads(path.read_text(encoding="utf-8"))
+    assert probe["topic"] == SHIPPED_TOPIC
+    path.write_text(json.dumps({**probe, "topic": SHIPPED_TOPIC + "/changed"}), encoding="utf-8")
+    connections.rpc_replies["der.grid_signals"] = {"success": True, "result": 24}
+    connections.publish_after_rpc["der.grid_signals"] = [_price_publish()]
+    result = _make_smoke(shipped_probe_tree, stub_env)
+    assert result.returncode != 0
+    assert "job probe failed for grid-signals (exit status 1)" in result.stderr, result.stderr
+    assert "smoke passed" not in result.stdout
+
+
+# --- grid-signals logs that CO2 stays off with the smoke overlay's empty key. ---
+
+
+def _logs_calls(env: dict[str, str]) -> list[list[str]]:
+    return [c for c in _log_calls(env) if c[:1] == ["logs"]]
+
+
+def test_smoke_reads_the_grid_signals_log_for_the_co2_off_line(
+    smoke_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    result = _make_smoke(smoke_tree, stub_env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _logs_calls(stub_env) == [["logs", "derhost-smoke-grid-signals"]]
+    assert "check CO2 signals stay off in derhost-smoke-grid-signals" in result.stdout, result.stdout
+
+
+def test_a_grid_signals_log_without_the_co2_off_line_fails_the_run_and_tears_down(
+    smoke_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    stub_env["STUB_LOGS_OUTPUT"] = "INFO CO2 signals on: polling Electricity Maps"
+    result = _make_smoke(smoke_tree, stub_env)
+    assert result.returncode != 0
+    assert 'derhost-smoke-grid-signals did not log "CO2 signals off: no Electricity Maps key"' in result.stderr, (
+        result.stderr
+    )
+    assert "smoke passed" not in result.stdout
+    calls = _log_calls(stub_env)
+    # It fails before the restart, and every project is still taken down.
+    assert not [c for c in calls if c[0] in ("stop", "start")]
+    assert len(_down_indexes(calls)) == len(AGENTS) + 1
+
+
+def test_an_unreadable_grid_signals_log_fails_the_run(
+    smoke_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    stub_env["STUB_LOGS_EXIT"] = "1"
+    result = _make_smoke(smoke_tree, stub_env)
+    assert result.returncode != 0
+    assert "cannot read the log of derhost-smoke-grid-signals" in result.stderr, result.stderr
+    assert "smoke passed" not in result.stdout
+
+
+def test_the_co2_log_is_not_read_when_grid_signals_is_not_listed(
+    smoke_tree: Path, stub_env: dict[str, str], connections: _ConnectionsServer
+) -> None:
+    stub_env["STUB_LOGS_OUTPUT"] = "no such line"
+    result = _smoke_sh(smoke_tree, stub_env, "interoperability-service realtime-control-agent")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _logs_calls(stub_env) == []
 
 
 def test_an_empty_agent_list_makes_no_probe_call(
