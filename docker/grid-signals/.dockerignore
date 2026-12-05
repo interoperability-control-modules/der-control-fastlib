@@ -1,0 +1,2 @@
+# Keep compose secret files out of the build context.
+secrets/

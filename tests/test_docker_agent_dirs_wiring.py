@@ -535,6 +535,43 @@ def test_stack_up_all_refuses_a_directory_at_the_secret_path(docker_stub: Path, 
     _assert_refused_before_anything_starts(result, docker_stub)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode 000 file, so the refusal cannot be provoked")
+def test_stack_up_all_refuses_an_unreadable_secret_file(docker_stub: Path, tmp_path: Path) -> None:
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    secret.write_text("")
+    secret.chmod(0o000)
+    result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    assert result.returncode != 0, result.stdout + result.stderr
+    expected = (
+        f"Error: secret file docker/{SECRET_AGENT}/secrets/{SECRET_NAME} is not readable by the user running make; "
+        "grant that user read access to it and search access to its directories"
+    )
+    assert expected in result.stderr, result.stderr
+    assert "container user" not in result.stderr, result.stderr
+    assert _build_and_up_calls(docker_stub.read_text()) == [], docker_stub.read_text()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode 000 directory, so the refusal cannot be provoked")
+def test_stack_up_all_reports_a_key_in_an_unsearchable_directory_as_unreadable(
+    docker_stub: Path, tmp_path: Path
+) -> None:
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    secret.write_text("")
+    secrets_dir = secret.parent
+    secrets_dir.chmod(0o000)
+    try:
+        result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    finally:
+        secrets_dir.chmod(0o755)
+    assert result.returncode != 0, result.stdout + result.stderr
+    expected = f"Error: secret file docker/{SECRET_AGENT}/secrets/{SECRET_NAME} is not readable"
+    assert expected in result.stderr, result.stderr
+    assert "missing" not in result.stderr, result.stderr
+    assert _build_and_up_calls(docker_stub.read_text()) == [], docker_stub.read_text()
+
+
 def test_stack_up_all_accepts_an_empty_secret_file(docker_stub: Path, tmp_path: Path) -> None:
     # Control: an empty file is the explicit "no key" choice, so the refusal
     # above is about absence, not about the secret being declared.
