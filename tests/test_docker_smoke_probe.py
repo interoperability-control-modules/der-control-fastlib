@@ -311,6 +311,37 @@ def test_a_float_expect_accepts_an_int_and_a_float_but_not_a_bool(
     assert "result is bool, expected float" in _probe(probe, rpc_server.url).stderr
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(b'{"success": true, "result": NaN}', id="nan"),
+        pytest.param(b'{"success": true, "result": Infinity}', id="inf"),
+        pytest.param(b'{"success": true, "result": -Infinity}', id="neg-inf"),
+    ],
+)
+def test_a_float_expect_rejects_a_non_finite_number(tmp_path: Path, rpc_server: _RpcServer, raw: bytes) -> None:
+    rpc_server.raw = raw
+    result = _probe(_write_probe(tmp_path, {**RPC_PROBE, "expect": {"type": "float"}}), rpc_server.url)
+    assert result.returncode == 1, result.stdout
+    assert "result is " in result.stderr and "expected a finite number" in result.stderr, result.stderr
+    assert "value ok" not in result.stdout
+
+
+def test_a_huge_int_still_passes_a_float_expect(tmp_path: Path, rpc_server: _RpcServer) -> None:
+    # Control: the finite check skips an int, which math.isfinite cannot take at this size.
+    rpc_server.raw = b'{"success": true, "result": 1' + b"0" * 400 + b"}"
+    result = _probe(_write_probe(tmp_path, {**RPC_PROBE, "expect": {"type": "float"}}), rpc_server.url)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_null_result_names_the_method_in_the_failure(tmp_path: Path, rpc_server: _RpcServer) -> None:
+    rpc_server.reply = {"success": True, "result": None}
+    probe = {**RPC_PROBE, "expect": {"type": "int"}}
+    result = _probe(_write_probe(tmp_path, probe), rpc_server.url)
+    assert result.returncode == 1
+    assert result.stderr.strip() == "probe failed: demo.agent.list_things result is NoneType, expected int"
+
+
 def test_a_scalar_expect_without_min_length_passes(tmp_path: Path, rpc_server: _RpcServer) -> None:
     rpc_server.reply = {"success": True, "result": 7}
     probe = {**RPC_PROBE, "expect": {"type": "int"}}
@@ -804,6 +835,13 @@ def test_the_first_matching_frame_decides_so_a_later_good_one_does_not_rescue_a_
     result = _topic_probe(tmp_path, bus)
     assert result.returncode == 1
     assert "message value is str, expected float" in result.stderr
+
+
+def test_a_trigger_that_returns_null_names_the_trigger_method(tmp_path: Path, bus: _BusServer) -> None:
+    bus.trigger_reply = {"success": True, "result": None}
+    result = _topic_probe(tmp_path, bus)
+    assert result.returncode == 1
+    assert result.stderr.strip() == f"probe failed: {SENDER}.publish_price_signal result is NoneType, expected int"
 
 
 @pytest.mark.parametrize(

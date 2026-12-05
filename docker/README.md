@@ -183,7 +183,8 @@ calls `POST /api/rpc/call` with `agent_id`, `method`, and `args` and
 `kind`, `method`, `args`, `kwargs` and `expect` are refused. A failed call
 still answers HTTP 200 with `success: false` and an `error`, so the probe
 passes only on `success: true` and a `result` that meets `expect` (`type`:
-list, dict, str, int, float or bool; `min_length`: list, dict or str only).
+list, dict, str, int, float or bool; `float` means any finite JSON number, an
+int included; `min_length`: list, dict or str only).
 `kind: topic` is refused with a named error: it needs a WebSocket client and
 neither agent publishes.
 

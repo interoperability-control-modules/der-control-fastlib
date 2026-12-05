@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import secrets
 import socket
@@ -39,6 +40,7 @@ _TYPES: dict[str, type | tuple[type, ...]] = {
     "dict": dict,
     "str": str,
     "int": int,
+    # Any JSON number: an agent may send a whole price as an int.
     "float": (int, float),
     "bool": bool,
 }
@@ -250,7 +252,7 @@ def check_result(probe: dict[str, Any], reply: dict[str, Any]) -> str:
         raise ProbeError(f"{call} failed: {reply.get('error') or 'no error given'}")
     if "result" not in reply:
         raise ProbeError(f"{probe['identity']}.{probe['method']} reply has no 'result'")
-    return _check_value(reply["result"], probe["expect"], "result")
+    return _check_value(reply["result"], probe["expect"], f"{call} result")
 
 
 def _check_value(value: Any, expect: dict[str, Any], label: str) -> str:
@@ -259,6 +261,10 @@ def _check_value(value: Any, expect: dict[str, Any], label: str) -> str:
     wrong = not isinstance(value, _TYPES[kind]) or (kind in ("int", "float") and isinstance(value, bool))
     if wrong:
         raise ProbeError(f"{label} is {type(value).__name__}, expected {kind}")
+    # json.loads accepts NaN and Infinity, and a NaN price is not a price. An
+    # int is skipped: math.isfinite overflows on a huge one.
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ProbeError(f"{label} is {value}, expected a finite number")
     if "min_length" in expect and len(value) < expect["min_length"]:
         raise ProbeError(f"{label} length {len(value)} is below min_length {expect['min_length']}")
     detail = f"length {len(value)}" if kind in _SIZED else "value ok"
