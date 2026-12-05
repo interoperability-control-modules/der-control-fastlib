@@ -20,6 +20,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -271,13 +272,32 @@ def smoke_tree(tmp_path: Path) -> Path:
     tree = tmp_path / "repo"
     tree.mkdir()
     shutil.copy2(REPO_ROOT / "Makefile", tree / "Makefile")
-    shutil.copytree(DOCKER_DIR, tree / "docker")
+    shutil.copytree(DOCKER_DIR, tree / "docker", ignore=shutil.ignore_patterns("secrets"))
     for agent in AGENTS:
         build = tree / "docker" / agent / "build.sh"
         build.write_text(_BUILD_STUB)
         build.chmod(0o755)
     (tree / "docker" / "grid-signals" / "smoke-probe.json").write_text(json.dumps(_GRID_SIGNALS_STUB_PROBE))
     return tree
+
+
+@pytest.fixture
+def docker_dir_with_marker_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A docker/ source holding a developer's key file, which smoke_tree must not copy."""
+    source = tmp_path / "developer-docker"
+    shutil.copytree(DOCKER_DIR, source)
+    key = source / "grid-signals" / "secrets" / "electricity_maps_api_key"
+    key.parent.mkdir(exist_ok=True)
+    key.write_text("MARKER-NOT-A-REAL-KEY\n")
+    monkeypatch.setattr(sys.modules[__name__], "DOCKER_DIR", source)
+    return key
+
+
+def test_smoke_tree_does_not_copy_a_developers_key_file(docker_dir_with_marker_key: Path, smoke_tree: Path) -> None:
+    assert docker_dir_with_marker_key.read_text() == "MARKER-NOT-A-REAL-KEY\n"
+    assert not (smoke_tree / "docker" / "grid-signals" / "secrets").exists()
+    # Control: the rest of the agent directory is copied.
+    assert (smoke_tree / "docker" / "grid-signals" / "Dockerfile").is_file()
 
 
 @pytest.fixture
