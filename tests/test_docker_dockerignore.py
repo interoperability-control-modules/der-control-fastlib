@@ -22,20 +22,29 @@ def _patterns(ignore_file: Path) -> list[str]:
     return [ln.strip().rstrip("/") for ln in lines if ln.strip() and not ln.lstrip().startswith("#")]
 
 
-def is_ignored(patterns: list[str], path: str) -> bool:
-    """True when a pattern matches the path or one of its parent directories.
+def _matches(pattern: str, path: str) -> bool:
+    """True when the pattern matches the path or one of its parent directories.
 
     Dockerignore globs match per path segment: `*` never crosses a slash,
     which fnmatch on the whole path would get wrong.
     """
     parts = path.split("/")
-    for pattern in patterns:
-        want = pattern.split("/")
-        for depth in range(1, len(parts) + 1):
-            head = parts[:depth]
-            if len(head) == len(want) and all(fnmatch.fnmatchcase(p, w) for p, w in zip(head, want, strict=True)):
-                return True
+    want = pattern.split("/")
+    for depth in range(1, len(parts) + 1):
+        head = parts[:depth]
+        if len(head) == len(want) and all(fnmatch.fnmatchcase(p, w) for p, w in zip(head, want, strict=True)):
+            return True
     return False
+
+
+def is_ignored(patterns: list[str], path: str) -> bool:
+    """Apply the patterns in order; the last match wins and `!` re-includes."""
+    ignored = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if _matches(pattern.removeprefix("!"), path):
+            ignored = not negated
+    return ignored
 
 
 def _secret_files(compose: Path) -> list[str]:
@@ -66,3 +75,19 @@ def test_every_agent_with_a_secret_file_ignores_it_in_its_own_context() -> None:
 def test_root_dockerignore_excludes_an_agent_key_file() -> None:
     patterns = _patterns(REPO_ROOT / ".dockerignore")
     assert is_ignored(patterns, KEY_PATH), patterns
+
+
+def test_root_dockerignore_excludes_the_server_jwt_secret_directory() -> None:
+    # docker/server/.env.example names docker/secrets/ for the JWT secret, and
+    # the server builds with the repo root as its context.
+    patterns = _patterns(REPO_ROOT / ".dockerignore")
+    assert is_ignored(patterns, "docker/secrets/jwt_secret_key"), patterns
+
+
+def test_a_later_reinclude_line_wins_over_an_earlier_exclude() -> None:
+    key = "secrets/electricity_maps_api_key"
+    assert is_ignored(["secrets"], key)
+    assert not is_ignored(["secrets", f"!{key}"], key)
+    assert is_ignored(["secrets", f"!{key}", "secrets"], key)
+    # Control: only the named file is re-included.
+    assert is_ignored(["secrets", f"!{key}"], "secrets/other_key")
