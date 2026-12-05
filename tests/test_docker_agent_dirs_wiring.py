@@ -543,8 +543,32 @@ def test_stack_up_all_refuses_an_unreadable_secret_file(docker_stub: Path, tmp_p
     secret.chmod(0o000)
     result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
     assert result.returncode != 0, result.stdout + result.stderr
+    expected = (
+        f"Error: secret file docker/{SECRET_AGENT}/secrets/{SECRET_NAME} is not readable by the user running make; "
+        "grant that user read access to it and search access to its directories"
+    )
+    assert expected in result.stderr, result.stderr
+    assert "container user" not in result.stderr, result.stderr
+    assert _build_and_up_calls(docker_stub.read_text()) == [], docker_stub.read_text()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root searches a mode 000 directory, so the refusal cannot be provoked")
+def test_stack_up_all_reports_a_key_in_an_unsearchable_directory_as_unreadable(
+    docker_stub: Path, tmp_path: Path
+) -> None:
+    _require_free_stack_port()
+    tree, secret = _secret_agent_tree(tmp_path)
+    secret.write_text("")
+    secrets_dir = secret.parent
+    secrets_dir.chmod(0o000)
+    try:
+        result = _run_make(f"AGENT_DIRS={SECRET_AGENT}", "stack-up", overrides={"C": "all"}, cwd=tree)
+    finally:
+        secrets_dir.chmod(0o755)
+    assert result.returncode != 0, result.stdout + result.stderr
     expected = f"Error: secret file docker/{SECRET_AGENT}/secrets/{SECRET_NAME} is not readable"
     assert expected in result.stderr, result.stderr
+    assert "missing" not in result.stderr, result.stderr
     assert _build_and_up_calls(docker_stub.read_text()) == [], docker_stub.read_text()
 
 

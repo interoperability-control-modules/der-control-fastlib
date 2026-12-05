@@ -166,6 +166,7 @@ export DERHOST_RESOLVE_PY
 define DERHOST_SECRET_CHECK_PY
 import json
 import os
+import stat
 import subprocess
 import sys
 
@@ -191,9 +192,19 @@ missing = []
 unreadable = []
 for spec in secrets.values():
     path = spec.get("file") if isinstance(spec, dict) else None
-    if path and not os.path.isfile(path):
+    if not path:
+        continue
+    try:
+        regular = stat.S_ISREG(os.stat(path).st_mode)
+    except PermissionError:
+        # isfile() reports a file behind an unsearchable directory as missing.
+        unreadable.append(os.path.relpath(path))
+        continue
+    except OSError:
+        regular = False
+    if not regular:
         missing.append(os.path.relpath(path))
-    elif path and not os.access(path, os.R_OK):
+    elif not os.access(path, os.R_OK):
         unreadable.append(os.path.relpath(path))
 for path in missing:
     print(
@@ -202,7 +213,11 @@ for path in missing:
         file=sys.stderr,
     )
 for path in unreadable:
-    print(f"Error: secret file {path} is not readable; the container user could not read it either", file=sys.stderr)
+    print(
+        f"Error: secret file {path} is not readable by the user running make; "
+        f"grant that user read access to it and search access to its directories",
+        file=sys.stderr,
+    )
 sys.exit(1 if missing or unreadable else 0)
 endef
 export DERHOST_SECRET_CHECK_PY
