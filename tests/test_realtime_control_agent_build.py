@@ -384,12 +384,30 @@ def test_build_refuses_an_overlay_outside_the_docker_tree_even_when_it_has_the_r
     assert not (log_dir / "compose_args.txt").exists()
 
 
+def _copy_docker_tree(source: Path, dest: Path) -> None:
+    """Copy docker/ without any developer's compose secret files."""
+    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("secrets"))
+
+
+def test_copied_docker_tree_leaves_a_developers_key_file_behind(tmp_path: Path) -> None:
+    source = tmp_path / "developer-docker"
+    key = source / "grid-signals" / "secrets" / "electricity_maps_api_key"
+    key.parent.mkdir(parents=True)
+    key.write_text("MARKER-NOT-A-REAL-KEY\n")
+    (source / "grid-signals" / "Dockerfile").write_text("FROM scratch\n")
+    _copy_docker_tree(source, tmp_path / "tree" / "docker")
+    assert not (tmp_path / "tree" / "docker" / "grid-signals" / "secrets").exists()
+    # Control: the rest of the agent directory is copied.
+    assert (tmp_path / "tree" / "docker" / "grid-signals" / "Dockerfile").read_text() == "FROM scratch\n"
+    assert key.read_text() == "MARKER-NOT-A-REAL-KEY\n"
+
+
 def test_build_refuses_its_own_overlay_path_when_that_file_is_missing(agent_checkout: Path, tmp_path: Path) -> None:
     # The path matches this agent's compose.smoke.yml, so only the file check
     # refuses it. A copy of docker/ lets the overlay be absent without
     # touching the real one.
     tree = tmp_path / "tree"
-    shutil.copytree(REPO_ROOT / "docker", tree / "docker")
+    _copy_docker_tree(REPO_ROOT / "docker", tree / "docker")
     own_overlay = (tree / "docker" / "realtime-control-agent" / "compose.smoke.yml").resolve()
     own_overlay.unlink()
     result, log_dir = _run_build_sh(

@@ -285,12 +285,35 @@ def smoke_tree(tmp_path: Path) -> Path:
 def docker_dir_with_marker_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A docker/ source holding a developer's key file, which smoke_tree must not copy."""
     source = tmp_path / "developer-docker"
-    shutil.copytree(DOCKER_DIR, source)
+    shutil.copytree(DOCKER_DIR, source, ignore=shutil.ignore_patterns("secrets"))
     key = source / "grid-signals" / "secrets" / "electricity_maps_api_key"
     key.parent.mkdir(exist_ok=True)
     key.write_text("MARKER-NOT-A-REAL-KEY\n")
     monkeypatch.setattr(sys.modules[__name__], "DOCKER_DIR", source)
     return key
+
+
+@pytest.fixture
+def developer_docker_with_real_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A docker/ whose secrets/ holds a read-only key and a second secret file."""
+    real = tmp_path / "real-docker"
+    shutil.copytree(DOCKER_DIR, real, ignore=shutil.ignore_patterns("secrets"))
+    secrets = real / "grid-signals" / "secrets"
+    secrets.mkdir()
+    (secrets / "electricity_maps_api_key").write_text("DEVELOPER-REAL-KEY\n")
+    (secrets / "electricity_maps_api_key").chmod(0o400)
+    (secrets / "second_secret").write_text("DEVELOPER-SECOND-SECRET\n")
+    monkeypatch.setattr(sys.modules[__name__], "DOCKER_DIR", real)
+    return secrets
+
+
+def test_marker_key_fixture_never_copies_a_developers_secrets(
+    developer_docker_with_real_keys: Path, docker_dir_with_marker_key: Path
+) -> None:
+    copied = docker_dir_with_marker_key.parent
+    assert [p.name for p in copied.iterdir()] == ["electricity_maps_api_key"]
+    assert docker_dir_with_marker_key.read_text() == "MARKER-NOT-A-REAL-KEY\n"
+    assert developer_docker_with_real_keys.joinpath("electricity_maps_api_key").read_text() == "DEVELOPER-REAL-KEY\n"
 
 
 def test_smoke_tree_does_not_copy_a_developers_key_file(docker_dir_with_marker_key: Path, smoke_tree: Path) -> None:
